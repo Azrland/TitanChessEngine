@@ -189,21 +189,35 @@
     // === BOOT ===
     // load saved settings first, then start the engine.
     // engine init is async (fetches WASM, creates blob worker).
-    chrome.storage.local.get(['arrowColor', 'elo', 'arrowMode', 'playStyle', 'evalBarEnabled'], (r) => {
+    chrome.storage.local.get(['arrowColor', 'elo', 'arrowMode', 'playStyle', 'evalBarEnabled', 'multiPvEnabled'], (r) => {
         if (r.arrowColor) T.arrowColor = r.arrowColor;
         if (r.arrowMode) T.arrowMode = r.arrowMode;
         if (r.elo) T.currentElo = r.elo;
         if (r.evalBarEnabled !== undefined) T.evalBarEnabled = !!r.evalBarEnabled;
+        if (r.multiPvEnabled !== undefined) T.multiPvEnabled = !!r.multiPvEnabled;
         if (r.playStyle && Eng.PLAY_STYLES && Eng.PLAY_STYLES[r.playStyle]) T.playStyle = r.playStyle;
         Eng.initEngine();
     });
 
-    // wait for chess.com to finish rendering before we inject.
+    // wait for the host site to finish rendering before we inject.
     // 1 second is enough for most connections; on very slow pages
     // the monitor loop will just return early until the board appears.
+    // the widget retry guards against SPA pages (lichess) where the
+    // first injection attempt can land before <body> is usable or
+    // throw — without it the widget would silently never appear.
+    function ensureWidget() {
+        if (document.getElementById('titan-widget')) return;
+        try {
+            W.createFloatingWidget();
+        } catch (err) {
+            console.error('[TitanChess] widget creation failed', err);
+        }
+    }
+
     setTimeout(() => {
         D.initCanvas();
-        W.createFloatingWidget();
+        ensureWidget();
         setup();
+        setTimeout(ensureWidget, 2500);
     }, 1000);
 })();
