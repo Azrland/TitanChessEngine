@@ -80,8 +80,15 @@
         let host = board;
         if (board.tagName === 'CG-BOARD' && board.parentElement) host = board.parentElement;
         if (overlayContainer && host.contains(overlayContainer)) return overlayContainer;
+        // lichess-hosted overlays get the eval bar placed outside
+        // the board's left edge (see .on-lichess in widget.css) so
+        // it never covers lichess's coordinate numbers
+        const onLichess = board.tagName === 'CG-BOARD' ||
+            board.classList.contains('cg-board-wrap') || board.classList.contains('cg-board') ||
+            (board.querySelector && !!board.querySelector('cg-board')) ||
+            (board.closest && !!board.closest('.cg-wrap'));
         overlayContainer = document.createElement('div');
-        overlayContainer.className = 'titan-overlay';
+        overlayContainer.className = 'titan-overlay' + (onLichess ? ' on-lichess' : '');
         overlayContainer.style.cssText = 'position:absolute;top:0;left:0;width:100%;height:100%;pointer-events:none;z-index:100;';
         host.style.position = host.style.position || 'relative';
         host.appendChild(overlayContainer);
@@ -176,6 +183,12 @@
         line.setAttribute('marker-end', `url(#${markerId})`);
         line.style.strokeDasharray = drawnLen;
         line.style.setProperty('--titan-len', drawnLen);
+        // constant draw speed in board units/sec: long diagonal
+        // arrows sweep at the same pace as short pawn pushes
+        // instead of the fixed CSS duration whipping them across
+        const drawDur = Math.max(0.22, Math.min(0.65, drawnLen / 1100));
+        line.style.animationDuration = drawDur.toFixed(3) + 's';
+        polygon.style.animationDelay = (drawDur * 0.55).toFixed(3) + 's';
         svg.appendChild(line);
 
         return svg;
@@ -317,7 +330,7 @@
             const playerPct = playerIsWhite ? whitePct : 100 - whitePct;
 
             // track shows the opponent's color, fill the player's.
-            evalBarEl.style.background = playerIsWhite ? '#2b2b2b' : '#e8e8e8';
+            evalBarEl.style.background = playerIsWhite ? 'rgba(22,22,22,0.55)' : 'rgba(232,232,232,0.55)';
             evalFillEl.style.background = playerIsWhite ? '#f5f5f5' : '#161616';
             evalFillEl.style.height = playerPct.toFixed(1) + '%';
         } catch (err) {

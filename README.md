@@ -3,7 +3,7 @@
 Open-source chess analysis extension for [chess.com](https://chess.com) and [lichess.org](https://lichess.org) (plus chessground-based boards).
 Powered by Stockfish WASM — runs entirely in your browser, no server needed.
 
-![Version](https://img.shields.io/badge/version-1.2.1-blue)
+![Version](https://img.shields.io/badge/version-1.3.0-blue)
 ![Manifest V3](https://img.shields.io/badge/manifest-v3-green)
 ![Engine](https://img.shields.io/badge/engine-Stockfish%20WASM-orange)
 ![License](https://img.shields.io/badge/license-MIT-lightgrey)
@@ -22,7 +22,7 @@ Titan Chess is a browser extension that overlays move suggestions on chess.com a
 - **Queue Mode** — Pre-analyzes during opponent's turn for faster suggestions
 - **Arrow & Highlight Modes** — Visual move suggestions via DOM injection (works on desktop and mobile)
 - **Top 3 Moves** — MultiPV candidate arrows (blue/amber/red) with percentage shares and a live top-moves list in the widget
-- **Brilliant-style Badges** — strictly earned: `!!` only for big real sacrifices or the only good move in a live position (never in a landslide), `!` for mating moves / smaller sacrifices / near-only moves, `★`/`•` otherwise; destination-square badges from Stockfish eval
+- **Chess.com-style Badges (Classification V2)** — `★` Best stars the engine's top move in any position; `!!` Brilliant only for a sound piece sacrifice (minor piece or better, not already won without it); `!` Great for critical only-good-moves; human (Maia) picks graded by expected points lost: `✓` Excellent/Good, `?!` Inaccuracy, `?` Mistake, `??` Blunder
 - **Maia · Human Moves** — optional human-style mode: shallow search re-ranked by human priors (developing pieces, castling, captures; never hanging pieces for free), with the ELO slider acting as the human's rating, so arrows suggest the natural move a person would play
 - **4 Arrow Styles** — Classic, Center Tip, Tactical Spear, Hollow Rail; top-3 arrows use the cyan/gold/red reference palette
 - **Engine Presets + ELO Slider** — one-tap strength presets (Bronze/Gold/IM/Stockfish) and a click-to-set ELO range bar
@@ -92,7 +92,7 @@ All modules share state through `window.TitanState`. Each module exposes its API
 
 1. **Board Detection** (`board.js`) — Multi-site adapters scrape the board DOM and build a FEN string:
    - **chess.com**: pieces like `.piece.wk.square-51`; side-to-move guessed from last-move highlight squares.
-   - **lichess / chessground**: `.cg-board-wrap` board containing a `<cg-board>` element; pieces are `<piece class="white pawn">` **tag** elements positioned by `transform: translate(px, py)` (there is no `.piece` class and no square class on lichess — selecting only `.piece` reads zero pieces); orientation from the `.cg-wrap.orientation-*` ancestor or the coordinate strips; side to move from chessground's `last-move` squares, FENs embedded in the page JSON, the analysis FEN box, or the running clock. Analysis/study/**training puzzle** pages always analyze the side to move, board flipped or not. If lichess's CSP refuses the content-script engine worker, Stockfish automatically falls back to an MV3 offscreen document (`offscreen/engine-host.js`) that runs outside page CSP.
+   - **lichess / chessground**: `.cg-board-wrap` board containing a `<cg-board>` element; pieces are `<piece class="white pawn">` **tag** elements positioned by `transform: translate(px, py)` (there is no `.piece` class and no square class on lichess — selecting only `.piece` reads zero pieces); orientation from the `.cg-wrap.orientation-*` ancestor or the coordinate strips; side to move from chessground's `last-move` squares, FENs embedded in the page JSON, the analysis FEN box, or the running clock. Analysis/study pages always analyze the side to move, board flipped or not; **training puzzles** analyze on the puzzle side's turn (like the site's own hint) and clear while the puzzle opponent replies. If lichess's CSP refuses the content-script engine worker, Stockfish automatically falls back to an MV3 offscreen document (`offscreen/engine-host.js`) that runs outside page CSP.
    - **generic**: `data-square`/`data-piece` boards and chessboard.js-style images.
    Castling rights are tracked the same way on every site.
 2. **Monitor Loop** (`content.js`) — Polls the board every 100ms, detects position changes and new games. Only triggers analysis on the player's turn. Clears arrows on opponent's turn. Resets castling tracking on new game.
@@ -205,6 +205,13 @@ Stockfish WASM in the browser is inherently weaker than desktop Stockfish due to
 - Single thread only (WASM Worker limitation)
 - Limited hash table (32MB max vs 1GB+ on desktop)
 - ~50-70% of native C++ calculation speed
+
+## Troubleshooting
+
+- **Arrows don't appear on a page** — reload the extension at `chrome://extensions` (needed after updates that change permissions/files), then refresh the game tab. On lichess, open DevTools Console and look for `[TitanChess]` lines: `direct engine unavailable ... falling back to offscreen engine` is normal on strict-CSP pages and the offscreen engine should still produce arrows moments later.
+- **Widget missing entirely** — the content script may have injected before the page was ready; it retries automatically, but a hard refresh always fixes a stuck tab.
+- **Arrows missing on lichess puzzles** — by design they appear on *your* turn only (like lichess's own hint) and clear while the puzzle opponent replies.
+- **Board unreadable after a site update** — chess.com/lichess periodically change their markup. The widget status pill shows OFFLINE only for engine failures; board-read failures show as a persistent "No suggestion yet". Please report the site + page type (live game / analysis / puzzle) so the adapter in `board.js` can be updated.
 
 ## Contributing
 

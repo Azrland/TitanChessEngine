@@ -119,9 +119,11 @@
         const sub = widget.querySelector('.engine-local-sub');
         if (sub) sub.textContent = enabled ? 'HUMAN-LIKE MOVES' : 'LOCAL · WASM ENGINE';
         const pill = widget.querySelector('#engine-active-pill');
-        if (pill && pill.textContent !== 'ENGINE OFFLINE') {
+        if (pill && pill.textContent !== 'ENGINE OFFLINE' && !pill.classList.contains('thinking')) {
             pill.textContent = enabled ? 'MAIA ACTIVE' : 'STOCKFISH ACTIVE';
         }
+        const topLabel = widget.querySelector('.top-moves .section-label');
+        if (topLabel) topLabel.textContent = enabled ? 'HUMAN MOVES' : 'TOP MOVES';
     }
 
     // single entry point for the Maia human-moves mode: shallow
@@ -172,12 +174,39 @@
 
         const widget = document.createElement('div');
         widget.id = 'titan-widget';
+        widget.setAttribute('aria-label', 'Titan Chess panel');
         widget.setAttribute('data-theme', 'gold'); // default; saved theme overrides on load
         widget.appendChild(buildWidgetDom());
         document.body.appendChild(widget);
         makeWidgetDraggable();
         setupWidgetEvents();
+        enhanceKeyboardAccess(widget);
         loadWidgetSettings();
+    }
+
+    // keyboard access for the div-based controls: most widget
+    // controls are clickable divs/cards rather than <button>s, so
+    // give them button roles + tab stops and let Enter/Space
+    // activate them exactly like a real button
+    function enhanceKeyboardAccess(widget) {
+        const selector = '.action-btn, .mode-btn, .engine-preset-card, .arrow-mode-card,' +
+            ' .arrow-color-card, .arrow-style-card, .play-style-card,' +
+            ' .eval-toggle-card, .multi-toggle-card, .theme-card,' +
+            ' .color-box-advanced, .theme-option, .elo-step, .tool-icon,' +
+            ' .widget-tab, .widget-icon';
+        widget.querySelectorAll(selector).forEach(el => {
+            el.setAttribute('role', 'button');
+            el.setAttribute('tabindex', '0');
+            const lbl = el.getAttribute('title') || (el.textContent || '').trim().replace(/\s+/g, ' ').slice(0, 48);
+            if (lbl) el.setAttribute('aria-label', lbl);
+        });
+        widget.addEventListener('keydown', (e) => {
+            if (e.key !== 'Enter' && e.key !== ' ') return;
+            const t = e.target && e.target.closest && e.target.closest(selector);
+            if (!t || t.tagName === 'BUTTON') return;
+            e.preventDefault();
+            t.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+        });
     }
 
     // DOM builder helpers.
@@ -358,16 +387,16 @@
 
         const infoPanel = h('div', { cls: 'tab-content', style: 'display:none;', attrs: { 'data-content': 'info' } }, [
             h('div', { cls: 'info-container' }, [
-                infoSection('⚙️', 'Engine', [
+                infoSection('♛', 'Engine', [
                     infoRow('ENGINE', 'STOCKFISH (LOCAL)', null, true),
                     infoRow('STATUS', [
-                        h('span', { cls: 'status-dot connected' }),
-                        h('span', { cls: 'status-text', text: 'Connected' })
+                        h('span', { cls: 'status-dot' }),
+                        h('span', { cls: 'status-text', text: 'Starting…' })
                     ], 'info-status'),
                     infoRow('CURRENT ELO', '1000', 'info-elo', true),
                     infoRow('ELO RANGE', '1000 — 3000')
                 ]),
-                infoSection('🎯', 'Display', [
+                infoSection('◎', 'Display', [
                     infoRow('ARROW MODE', 'Arrow', 'info-arrow-mode'),
                     infoRow('ARROW COLOR', [
                         h('span', { cls: 'color-indicator', style: 'background:#00f2ff;' }),
@@ -378,7 +407,7 @@
                     infoRow('VERSION', [
                         h('span', { cls: 'info-version-badge' }, [
                             h('span', { cls: 'info-version-dot' }),
-                            'v1.2'
+                            'v1.3'
                         ])
                     ])
                 ]),
@@ -400,9 +429,9 @@
             h('div', { cls: 'arrow-section' }, [
                 h('div', { cls: 'section-label', text: 'PLAY STYLE' }),
                 h('div', { cls: 'play-style-grid' }, [
-                    card('play-style-icon', '🔥', 'play-style-title', 'AGGRESSIVE', 'play-style-desc', ['Hunts wins,', h('br'), 'avoids draws'], 'play-style-card', { 'data-style': 'aggressive' }),
-                    card('play-style-icon', '⚖️', 'play-style-title', 'BALANCED', 'play-style-desc', ['Solid,', h('br'), 'engine default'], 'play-style-card active', { 'data-style': 'balanced' }),
-                    card('play-style-icon', '🛡️', 'play-style-title', 'DEFENSIVE', 'play-style-desc', ['Drawish,', h('br'), 'stays solid'], 'play-style-card', { 'data-style': 'defensive' })
+                    card('play-style-icon', '⚔', 'play-style-title', 'AGGRESSIVE', 'play-style-desc', ['Hunts wins,', h('br'), 'avoids draws'], 'play-style-card', { 'data-style': 'aggressive' }),
+                    card('play-style-icon', '⚖', 'play-style-title', 'BALANCED', 'play-style-desc', ['Solid,', h('br'), 'engine default'], 'play-style-card active', { 'data-style': 'balanced' }),
+                    card('play-style-icon', '⛨', 'play-style-title', 'DEFENSIVE', 'play-style-desc', ['Drawish,', h('br'), 'stays solid'], 'play-style-card', { 'data-style': 'defensive' })
                 ]),
                 h('div', { cls: 'style-note', text: 'Changes how the engine values draws vs. winning chances.' })
             ])
@@ -412,7 +441,7 @@
             h('div', { cls: 'arrow-section' }, [
                 h('div', { cls: 'section-label', text: 'ARROW MODE' }),
                 h('div', { cls: 'arrow-mode-grid' }, [
-                    card('arrow-mode-icon', '🔆', 'arrow-mode-title', 'HIGHLIGHT', 'arrow-mode-desc', ['Square highlights'], 'arrow-mode-card', { 'data-mode': 'highlight' }),
+                    card('arrow-mode-icon', '☀', 'arrow-mode-title', 'HIGHLIGHT', 'arrow-mode-desc', ['Square highlights'], 'arrow-mode-card', { 'data-mode': 'highlight' }),
                     card('arrow-mode-icon', '➜', 'arrow-mode-title', 'ARROW', 'arrow-mode-desc', ['Directional arrows'], 'arrow-mode-card active', { 'data-mode': 'arrow' })
                 ])
             ]),
@@ -420,7 +449,7 @@
                 h('div', { cls: 'section-label', text: 'SUGGESTED MOVES' }),
                 h('div', { cls: 'arrow-mode-grid' }, [
                     card('eval-toggle-icon', '➜', 'eval-toggle-title', 'SINGLE', 'eval-toggle-desc', ['Best move only'], 'eval-toggle-card multi-toggle-card', { 'data-multi': 'false' }),
-                    card('eval-toggle-icon', '🎯', 'eval-toggle-title', 'TOP 3', 'eval-toggle-desc', ['3 moves + %'], 'eval-toggle-card multi-toggle-card active', { 'data-multi': 'true' })
+                    card('eval-toggle-icon', '▦', 'eval-toggle-title', 'TOP 3', 'eval-toggle-desc', ['3 moves + %'], 'eval-toggle-card multi-toggle-card active', { 'data-multi': 'true' })
                 ]),
                 h('div', { cls: 'style-note', text: '!! needs a sacrifice or the only good move; badges use Stockfish eval — a heuristic, not chess.com classification.' })
             ]),
@@ -451,8 +480,8 @@
             h('div', { cls: 'eval-section' }, [
                 h('div', { cls: 'section-label', text: 'EVALUATION BAR' }),
                 h('div', { cls: 'eval-toggle-grid' }, [
-                    card('eval-toggle-icon', '🌙', 'eval-toggle-title', 'OFF', 'eval-toggle-desc', ['Hide board bar'], 'eval-toggle-card', { 'data-eval': 'false' }),
-                    card('eval-toggle-icon', '📊', 'eval-toggle-title', 'ON', 'eval-toggle-desc', ['Show board bar'], 'eval-toggle-card active', { 'data-eval': 'true' })
+                    card('eval-toggle-icon', '☾', 'eval-toggle-title', 'OFF', 'eval-toggle-desc', ['Hide board bar'], 'eval-toggle-card', { 'data-eval': 'false' }),
+                    card('eval-toggle-icon', '▥', 'eval-toggle-title', 'ON', 'eval-toggle-desc', ['Show board bar'], 'eval-toggle-card active', { 'data-eval': 'true' })
                 ]),
                 h('div', { cls: 'eval-live', id: 'eval-live' }, [
                     h('div', { cls: 'eval-live-bar' }, [
@@ -507,9 +536,9 @@
         const root = document.createElement('div');
         root.appendChild(h('div', { cls: 'widget-header' }, [
             h('div', { cls: 'widget-title', text: 'TITAN CHESS' }),
-            h('span', { cls: 'header-status-pill', id: 'header-status-pill' }, [
-                h('span', { cls: 'widget-status connected', id: 'widget-status-dot' }),
-                h('span', { id: 'header-status-text', text: 'LOCAL' })
+            h('span', { cls: 'header-status-pill starting', id: 'header-status-pill' }, [
+                h('span', { cls: 'widget-status', id: 'widget-status-dot' }),
+                h('span', { id: 'header-status-text', text: 'STARTING' })
             ]),
             h('button', { cls: 'widget-minimize', attrs: { title: 'Minimize' }, text: '−' })
         ]));
@@ -573,7 +602,20 @@
                 if (isDragging) {
                     isDragging = false;
                     widget.classList.remove('dragging');
-                    if (rafId !== null) { cancelAnimationFrame(rafId); rafId = null; }
+                    if (rafId !== null) {
+                        cancelAnimationFrame(rafId); rafId = null;
+                        // flush the final position before persisting
+                        const maxLeft = Math.max(4, window.innerWidth - 90);
+                        const maxTop = Math.max(4, window.innerHeight - 70);
+                        widget.style.left = Math.max(4, Math.min(startLeft + pendingX - startX, maxLeft)) + 'px';
+                        widget.style.top = Math.max(4, Math.min(startTop + pendingY - startY, maxTop)) + 'px';
+                        widget.style.right = 'auto';
+                    }
+                    // remember where the user parked the panel
+                    const l = parseFloat(widget.style.left), tp = parseFloat(widget.style.top);
+                    if (isFinite(l) && isFinite(tp)) {
+                        try { chrome.storage.local.set({ widgetPos: { left: l, top: tp } }); } catch (e) {}
+                    }
                 }
             }
 
@@ -950,7 +992,7 @@
     // runs once after widget creation. if you add a new
     // persisted setting, load it here and apply it to the UI.
     function loadWidgetSettings() {
-        chrome.storage.local.get(['elo', 'arrowMode', 'arrowColor', 'theme', 'engineMode', 'queueMode', 'playStyle', 'evalBarEnabled', 'multiPvEnabled', 'arrowStyle', 'maiaMode'], (result) => {
+        chrome.storage.local.get(['elo', 'arrowMode', 'arrowColor', 'theme', 'engineMode', 'queueMode', 'playStyle', 'evalBarEnabled', 'multiPvEnabled', 'arrowStyle', 'maiaMode', 'widgetPos'], (result) => {
             const widget = document.getElementById('titan-widget');
             if (!widget) return;
 
@@ -1015,6 +1057,15 @@
             T.multiPvEnabled = result.multiPvEnabled !== false;
             syncMultiPvUi(T.multiPvEnabled);
 
+            // restore dragged panel position (clamped to viewport)
+            if (result.widgetPos && isFinite(result.widgetPos.left) && isFinite(result.widgetPos.top)) {
+                const maxL = Math.max(4, window.innerWidth - 90);
+                const maxT = Math.max(4, window.innerHeight - 70);
+                widget.style.left = Math.max(4, Math.min(result.widgetPos.left, maxL)) + 'px';
+                widget.style.top = Math.max(4, Math.min(result.widgetPos.top, maxT)) + 'px';
+                widget.style.right = 'auto';
+            }
+
             // restore Maia human-moves mode (default: off)
             T.maiaMode = !!result.maiaMode;
             syncMaiaUi(T.maiaMode);
@@ -1043,6 +1094,23 @@
         });
     }
 
+    // pulsing "thinking" state on the engine pill while Stockfish
+    // searches — restores the connected/offline label afterwards
+    function setAnalyzing(active) {
+        const widget = document.getElementById('titan-widget');
+        if (!widget) return;
+        const pill = widget.querySelector('#engine-active-pill');
+        if (!pill) return;
+        pill.classList.toggle('thinking', !!active);
+        if (pill.classList.contains('offline')) {
+            pill.textContent = 'ENGINE OFFLINE';
+        } else if (active) {
+            pill.textContent = T.maiaMode ? 'MAIA THINKING…' : 'ANALYZING…';
+        } else {
+            pill.textContent = T.maiaMode ? 'MAIA ACTIVE' : 'STOCKFISH ACTIVE';
+        }
+    }
+
     // update the status dot (green = connected, red = disconnected).
     // called by engine.js when stockfish sends 'uciok' or errors out.
     function updateStatus(connected) {
@@ -1057,7 +1125,10 @@
         const headText = widget.querySelector('#header-status-text');
         if (headText) headText.textContent = connected ? 'LOCAL' : 'OFFLINE';
         const headPill = widget.querySelector('#header-status-pill');
-        if (headPill) headPill.classList.toggle('offline', !connected);
+        if (headPill) {
+            headPill.classList.remove('starting');
+            headPill.classList.toggle('offline', !connected);
+        }
         const pill = widget.querySelector('#engine-active-pill');
         if (pill) {
             pill.textContent = connected ? (T.maiaMode ? 'MAIA ACTIVE' : 'STOCKFISH ACTIVE') : 'ENGINE OFFLINE';
@@ -1201,8 +1272,8 @@
         if (textEl) {
             if (!badge) textEl.textContent = 'No suggestion yet';
             else {
-                const label = { brilliant: 'Brilliant', great: 'Great', best: 'Best', neutral: 'Best move' }[badge.tier] || 'Best move';
-                textEl.textContent = `${label} · ${badge.text}`;
+                const label = { brilliant: 'Brilliant', great: 'Great', best: 'Best', excellent: 'Excellent', good: 'Good', inaccuracy: 'Inaccuracy', mistake: 'Mistake', blunder: 'Blunder' }[badge.tier];
+                textEl.textContent = label ? `${label} · ${badge.text}` : badge.text;
             }
         }
     }
@@ -1211,6 +1282,6 @@
     window.TitanWidget = {
         createFloatingWidget, updateStatus, showStatusNotification,
         updateInfoDisplay, updateQueueDisplay, updateEvalDisplay, syncEvalUi, updateMoveDisplay,
-        syncMaiaUi, setMaiaEnabled
+        syncMaiaUi, setMaiaEnabled, setAnalyzing
     };
 })();
