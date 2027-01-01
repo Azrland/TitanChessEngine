@@ -104,18 +104,42 @@
         const fx = f.xPct + 50, fy = f.yPct + 50;
         const tx = t.xPct + 50, ty = t.yPct + 50;
 
+        // arrow styles (ARROW tab), geometry in the 800x800 viewBox
+        // (square = 100 units). marker uses absolute userSpaceOnUse
+        // sizing so the head never balloons with stroke width.
+        const STYLES = {
+            classic: { inset: 34, glowW: 13, glowO: 0.25, lineW: 8.5, mw: 34, mh: 26, refX: 27, hollow: false },
+            center:  { inset: 6,  glowW: 13, glowO: 0.25, lineW: 8.5, mw: 38, mh: 28, refX: 31, hollow: false },
+            spear:   { inset: 58, glowW: 10, glowO: 0.22, lineW: 7,   mw: 54, mh: 20, refX: 46, hollow: false },
+            rail:    { inset: 34, glowW: 16, glowO: 0.18, lineW: 4.5, mw: 34, mh: 26, refX: 27, hollow: true }
+        };
+        const st = STYLES[T.arrowStyle] || STYLES.classic;
+
+        const dx = tx - fx, dy = ty - fy;
+        const len = Math.hypot(dx, dy) || 1;
+        const ux = dx / len, uy = dy / len;
+        const inset = Math.min(st.inset, len * 0.4);
+        const ex = tx - ux * inset, ey = ty - uy * inset;
+
         const defs = document.createElementNS('http://www.w3.org/2000/svg', 'defs');
         const marker = document.createElementNS('http://www.w3.org/2000/svg', 'marker');
         const markerId = 'titan-head-' + Date.now();
         marker.setAttribute('id', markerId);
-        marker.setAttribute('markerWidth', '4');
-        marker.setAttribute('markerHeight', '4');
-        marker.setAttribute('refX', '2.5');
-        marker.setAttribute('refY', '2');
+        marker.setAttribute('markerUnits', 'userSpaceOnUse');
+        marker.setAttribute('markerWidth', String(st.mw));
+        marker.setAttribute('markerHeight', String(st.mh));
+        marker.setAttribute('refX', String(st.refX));
+        marker.setAttribute('refY', String(st.mh / 2));
         marker.setAttribute('orient', 'auto');
         const polygon = document.createElementNS('http://www.w3.org/2000/svg', 'polygon');
-        polygon.setAttribute('points', '0 0, 4 2, 0 4');
-        polygon.setAttribute('fill', color);
+        polygon.setAttribute('points', `0,0 ${st.mw},${st.mh / 2} 0,${st.mh}`);
+        if (st.hollow) {
+            polygon.setAttribute('fill', 'none');
+            polygon.setAttribute('stroke', color);
+            polygon.setAttribute('stroke-width', '3.5');
+        } else {
+            polygon.setAttribute('fill', color);
+        }
         marker.appendChild(polygon);
         defs.appendChild(marker);
         svg.appendChild(defs);
@@ -123,20 +147,20 @@
         // glow line (wider, semi-transparent)
         const glow = document.createElementNS('http://www.w3.org/2000/svg', 'line');
         glow.setAttribute('x1', fx); glow.setAttribute('y1', fy);
-        glow.setAttribute('x2', tx); glow.setAttribute('y2', ty);
+        glow.setAttribute('x2', ex); glow.setAttribute('y2', ey);
         glow.setAttribute('stroke', color);
-        glow.setAttribute('stroke-width', '28');
-        glow.setAttribute('stroke-opacity', '0.3');
+        glow.setAttribute('stroke-width', String(st.glowW));
+        glow.setAttribute('stroke-opacity', String(st.glowO));
         glow.setAttribute('stroke-linecap', 'round');
         svg.appendChild(glow);
 
         // solid line
         const line = document.createElementNS('http://www.w3.org/2000/svg', 'line');
         line.setAttribute('x1', fx); line.setAttribute('y1', fy);
-        line.setAttribute('x2', tx); line.setAttribute('y2', ty);
+        line.setAttribute('x2', ex); line.setAttribute('y2', ey);
         line.setAttribute('stroke', color);
-        line.setAttribute('stroke-width', '18');
-        line.setAttribute('stroke-opacity', '0.9');
+        line.setAttribute('stroke-width', String(st.lineW));
+        line.setAttribute('stroke-opacity', '0.92');
         line.setAttribute('stroke-linecap', 'round');
         line.setAttribute('marker-end', `url(#${markerId})`);
         svg.appendChild(line);
@@ -152,8 +176,9 @@
         if (!pos) return null;
         const el = document.createElement('div');
         el.className = 'titan-move-badge rank-' + rank;
+        const justify = pos.xPct === 0 ? 'flex-start' : pos.xPct === 700 ? 'flex-end' : 'center';
         el.style.cssText = 'position:absolute;width:12.5%;height:12.5%;display:flex;align-items:flex-end;' +
-            `justify-content:center;padding-bottom:4%;pointer-events:none;` +
+            `justify-content:${justify};padding:0 2% 3%;pointer-events:none;` +
             `transform:translate(${pos.xPct}%,${pos.yPct}%);`;
         const span = document.createElement('span');
         span.textContent = a.pct + '%';
