@@ -21,7 +21,7 @@
     --border-subtle: rgba(255, 255, 255, 0.05);
     --glow: rgba(0, 242, 255, 0.4);
     --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
-    --radius: 14px;
+    --radius: 18px;
 }
 
 #titan-widget[data-theme="light"] {
@@ -141,6 +141,9 @@
     color: var(--text-primary);
     user-select: none;
     overflow: hidden;
+    display: flex;
+    flex-direction: column;
+    max-height: calc(100dvh - 32px);
     transition: background 0.4s var(--ease-out), border-color 0.4s var(--ease-out),
                 box-shadow 0.4s var(--ease-out), opacity 0.26s var(--ease-out),
                 transform 0.26s var(--ease-out), width 0.3s var(--ease-out);
@@ -150,6 +153,19 @@
 @keyframes titanWidgetIn {
     from { opacity: 0; transform: translateY(10px) scale(0.97); }
     to   { opacity: 1; transform: translateY(0) scale(1); }
+}
+
+#titan-widget::before {
+    content: '';
+    position: absolute;
+    top: 0;
+    left: 14px;
+    right: 14px;
+    height: 1px;
+    background: linear-gradient(90deg, transparent, var(--accent), transparent);
+    opacity: 0.65;
+    z-index: 12;
+    pointer-events: none;
 }
 
 #titan-widget:focus-visible,
@@ -301,11 +317,28 @@
 }
 
 /* ==================== BODY / TAB CONTENT ==================== */
+.widget-header, .widget-tabs, .widget-icons, .widget-toolbar {
+    flex: none;
+}
+
 .widget-body {
     animation: titanBodyIn 0.3s var(--ease-out) backwards;
-    max-height: calc(100vh - 68px);
+    flex: 1 1 auto;
+    min-height: 0;
     overflow-y: auto;
+    scrollbar-width: thin;
+    scrollbar-color: rgba(var(--accent-rgb), 0.45) transparent;
 }
+
+.widget-body::-webkit-scrollbar { width: 8px; }
+.widget-body::-webkit-scrollbar-track { background: transparent; }
+.widget-body::-webkit-scrollbar-thumb {
+    background: rgba(var(--accent-rgb), 0.4);
+    border-radius: 8px;
+    border: 2px solid transparent;
+    background-clip: padding-box;
+}
+.widget-body::-webkit-scrollbar-thumb:hover { background: rgba(var(--accent-rgb), 0.65); background-clip: padding-box; }
 
 @keyframes titanBodyIn {
     from { opacity: 0; transform: translateY(4px); }
@@ -337,12 +370,80 @@
     pointer-events: auto !important;
     position: relative;
     z-index: 2;
-    animation: titanTabIn 0.3s var(--ease-out) backwards;
 }
+
+#titan-widget .tab-content.active > * {
+    animation: titanTabIn 0.38s var(--ease-out) backwards;
+}
+
+#titan-widget .tab-content.active > *:nth-child(2) { animation-delay: 0.04s; }
+#titan-widget .tab-content.active > *:nth-child(3) { animation-delay: 0.08s; }
+#titan-widget .tab-content.active > *:nth-child(4) { animation-delay: 0.12s; }
+#titan-widget .tab-content.active > *:nth-child(5) { animation-delay: 0.16s; }
+#titan-widget .tab-content.active > *:nth-child(6) { animation-delay: 0.2s; }
+#titan-widget .tab-content.active > *:nth-child(n+7) { animation-delay: 0.24s; }
 
 @keyframes titanTabIn {
     from { opacity: 0; transform: translateY(6px); }
     to   { opacity: 1; transform: translateY(0); }
+}
+
+/* ==================== MAIA TOGGLE ==================== */
+.maia-toggle {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    width: calc(100% - 14px);
+    margin: 2px 7px 0;
+    padding: 9px 11px;
+    border: 1px solid var(--border-color);
+    border-radius: 12px;
+    background: rgba(0, 0, 0, 0.22);
+    color: var(--text-primary);
+    font-family: inherit;
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: 0.12em;
+    cursor: pointer;
+    transition: border-color 0.2s var(--ease-out), background 0.2s var(--ease-out), box-shadow 0.2s var(--ease-out);
+}
+
+.maia-toggle:hover { border-color: var(--accent); }
+
+.maia-toggle.active {
+    background: rgba(var(--accent-rgb), 0.16);
+    border-color: var(--accent);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08), 0 0 10px var(--glow);
+}
+
+.maia-toggle-icon { font-size: 16px; line-height: 1; color: var(--accent); }
+.maia-toggle-label { flex: 1; text-align: left; }
+
+.maia-toggle-state {
+    font-size: 9px;
+    padding: 3px 9px;
+    border-radius: 999px;
+    border: 1px solid var(--border-color);
+    color: var(--text-secondary);
+    transition: all 0.2s var(--ease-out);
+}
+
+.maia-toggle.active .maia-toggle-state {
+    background: var(--accent);
+    color: #161205;
+    border-color: transparent;
+    font-weight: 800;
+}
+
+/* narrow screens (lichess training on small windows): never bleed
+   off the right edge or below the viewport */
+@media (max-width: 560px) {
+    #titan-widget {
+        width: min(272px, calc(100vw - 16px));
+        right: 8px;
+        top: 8px;
+        max-height: calc(100dvh - 16px);
+    }
 }
 
 /* ==================== MODE BUTTONS ==================== */
@@ -382,7 +483,7 @@
     background: linear-gradient(135deg, var(--mode) 0%, color-mix(in srgb, var(--mode) 65%, black) 100%);
     color: #fff;
     border-color: transparent;
-    box-shadow: 0 4px 14px color-mix(in srgb, var(--mode) 45%, transparent);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.25), 0 4px 14px color-mix(in srgb, var(--mode) 45%, transparent);
 }
 
 /* ==================== ELO SLIDER ==================== */
@@ -565,7 +666,7 @@
     background: linear-gradient(135deg, var(--mode) 0%, color-mix(in srgb, var(--mode) 65%, black) 100%);
     color: #fff;
     border-color: transparent;
-    box-shadow: 0 4px 14px color-mix(in srgb, var(--mode) 45%, transparent);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.25), 0 4px 14px color-mix(in srgb, var(--mode) 45%, transparent);
 }
 
 /* ==================== TOOL BAR ==================== */
@@ -1021,12 +1122,22 @@
 .eval-section:last-child { border-bottom: none; }
 
 .section-label {
+    display: flex;
+    align-items: center;
+    gap: 8px;
     font-size: 8.5px;
     color: var(--accent);
     text-transform: uppercase;
     letter-spacing: 1.4px;
     margin-bottom: 7px;
     font-weight: 800;
+}
+
+.section-label::after {
+    content: '';
+    flex: 1;
+    height: 1px;
+    background: var(--border-subtle);
 }
 
 .arrow-mode-card,
@@ -1232,17 +1343,41 @@
     transition: height 0.7s var(--ease-out), background 0.4s var(--ease-out);
 }
 
-.titan-arrow {
-    animation: titanArrowIn 0.28s var(--ease-out) backwards;
-    transform-origin: center;
+.titan-arrow { animation: titanArrowFade 0.22s ease both; }
+
+@keyframes titanArrowFade {
+    from { opacity: 0; }
+    to   { opacity: 1; }
 }
 
-@keyframes titanArrowIn {
-    from { opacity: 0; transform: scale(0.94); }
-    to   { opacity: 1; transform: scale(1); }
+.titan-arrow line {
+    animation: titanLineDraw 0.45s var(--ease-out) both;
 }
 
-.titan-highlight { animation: titanHighlightIn 0.25s var(--ease-out) backwards; }
+@keyframes titanLineDraw {
+    from { stroke-dashoffset: var(--titan-len, 300); }
+    to   { stroke-dashoffset: 0; }
+}
+
+.titan-arrow polygon {
+    animation: titanHeadIn 0.3s ease 0.26s both;
+}
+
+@keyframes titanHeadIn {
+    from { opacity: 0; }
+    to   { opacity: 1; }
+}
+
+.titan-move-badge, .titan-eval-badge {
+    animation: titanBadgeIn 0.35s var(--ease-out) 0.12s backwards;
+}
+
+@keyframes titanBadgeIn {
+    from { opacity: 0; }
+    to   { opacity: 1; }
+}
+
+.titan-highlight { animation: titanHighlightIn 0.3s var(--ease-out) backwards; }
 
 @keyframes titanHighlightIn {
     from { opacity: 0; }

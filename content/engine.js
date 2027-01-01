@@ -51,8 +51,11 @@
 //
 // === WHAT NOT TO CHANGE ===
 //
-// - the blob Worker creation in initEngine() — this is the only
-//   pattern that works in MV3 content scripts
+// - the blob Worker creation in initEngine() — the direct pattern
+//   for content scripts. if a page CSP refuses it (lichess), the
+//   offscreen fallback (offscreen/engine-host.js) runs the same
+//   worker in extension context instead; the UCI retry loop is
+//   what detects the failure and switches over
 // - the WASM_BUFFER message handshake — the worker needs the
 //   binary before it can initialize stockfish
 // - the uci retry loop — stockfish sometimes needs a few pokes
@@ -167,13 +170,147 @@
         analyzeWatchdog = null;
     }
 
+    // ---- engine transport --------------------------------------------
+    // Stockfish runs in a blob Worker created from the content
+    // script. Most sites allow that, but strict-CSP pages (lichess)
+    // may refuse worker creation / WASM from a page-adjacent
+    // context — the arrows then never appear even though the board
+    // reads fine. If the direct worker fails to reach `uciok`, we
+    // fall back to an MV3 offscreen document (see
+    // offscreen/engine-host.js + background/service-worker.js)
+    // which runs the identical worker in extension context, fully
+    // outside page CSP. Lines are relayed per-tab:
+    //   content -> background -> offscreen (UCI commands)
+    //   offscreen -> background -> tab     (engine output)
+    //
+    // T.stockfishWorker is a small transport object exposing
+    // postMessage(), so every existing call site (setElo, analyze,
+    // watchdog, content.js ucinewgame) works unchanged either way.
+
+    let engineTransport = null; // { mode: 'direct'|'offscreen', worker, postMessage }
+    let offscreenStarted = false;
+    let uciRetryTimer = null;
+
+    function handleEngineLine(line) {
+        if (line === 'uciok') {
+            T.engineReady = true;
+            // default: limit strength. setElo() will override this
+            // to false for mode 3000 (unlimited full power).
+            T.stockfishWorker.postMessage('setoption name UCI_LimitStrength value true');
+            // allocate hash table for position caching (16MB default,
+            // setElo() bumps to 32MB for mode 3000).
+            T.stockfishWorker.postMessage('setoption name Hash value 16');
+            setElo(T.currentElo);
+            if (window.TitanWidget) window.TitanWidget.updateStatus(true);
+        } else if (line.startsWith('info depth')) {
+            handleInfoLine(line);
+        } else if (line.startsWith('bestmove')) {
+            if (ignoreNextBestmove > 0) {
+                // this bestmove is from a 'stop' command — discard it
+                ignoreNextBestmove--;
+                return;
+            }
+            const match = line.match(/bestmove ([a-h][1-8][a-h][1-8])/);
+            if (match) showMove(match[1]);
+            // final eval push (the last info line may have been throttled)
+            if (window.TitanWidget && window.TitanWidget.updateEvalDisplay) window.TitanWidget.updateEvalDisplay();
+            if (window.TitanDraw && window.TitanDraw.updateEvalBar) window.TitanDraw.updateEvalBar();
+            T.analyzing = false;
+            clearAnalyzeWatchdog();
+        }
+    }
+
+    function notifyEngineFailed(text) {
+        if (!window.TitanWidget) return;
+        window.TitanWidget.updateStatus(false);
+        if (text) window.TitanWidget.showStatusNotification(text);
+    }
+
+    // stockfish needs a few 'uci' pokes before it responds.
+    // retry every 500ms, up to 20 times (10 seconds); on timeout
+    // the caller decides what failure means (direct -> offscreen).
+    function startUciRetry(onTimeout) {
+        clearInterval(uciRetryTimer);
+        let uciRetries = 0;
+        uciRetryTimer = setInterval(() => {
+            if (T.engineReady) { clearInterval(uciRetryTimer); uciRetryTimer = null; return; }
+            if (uciRetries > 20) {
+                clearInterval(uciRetryTimer); uciRetryTimer = null;
+                console.error('[TitanChess] engine failed to respond after 20 retries');
+                onTimeout();
+                return;
+            }
+            engineTransport.postMessage('uci');
+            uciRetries++;
+        }, 500);
+    }
+
+    function fallbackToOffscreen(reason) {
+        if (offscreenStarted) { notifyEngineFailed('ENGINE: FAILED TO START'); return; }
+        offscreenStarted = true;
+        console.warn('[TitanChess] direct engine unavailable (' + reason + '), falling back to offscreen engine');
+        clearInterval(uciRetryTimer); uciRetryTimer = null;
+        try { if (engineTransport.worker) engineTransport.worker.terminate(); } catch (e) {}
+        engineTransport.mode = 'offscreen';
+        engineTransport.worker = null;
+        T.engineReady = false;
+        chrome.runtime.onMessage.addListener((msg) => {
+            if (msg && msg.type === 'TITAN_ENGINE_LINE' && typeof msg.line === 'string') {
+                handleEngineLine(msg.line);
+            }
+        });
+        try {
+            const p = chrome.runtime.sendMessage({ type: 'TITAN_ENGINE_ENSURE' });
+            if (p && p.catch) p.catch(() => {});
+        } catch (e) {}
+        startUciRetry(() => notifyEngineFailed('ENGINE: FAILED TO START'));
+    }
+
+    function handleEngineError(err) {
+        console.error('[TitanChess] engine error', err);
+        T.analyzing = false;
+        clearAnalyzeWatchdog();
+        if (engineTransport && engineTransport.mode === 'offscreen') {
+            // the offscreen host recreates its per-tab worker itself
+            T.engineReady = false;
+            return;
+        }
+        if (!T.engineReady) { fallbackToOffscreen('worker error during startup'); return; }
+        notifyEngineFailed(null);
+        // attempt auto-restart after worker crash
+        try { if (engineTransport.worker) engineTransport.worker.terminate(); } catch (e) {}
+        engineTransport.worker = null;
+        T.stockfishWorker = null;
+        T.engineReady = false;
+        console.warn('[TitanChess] attempting engine restart in 2s...');
+        setTimeout(() => initEngine(), 2000);
+    }
+
     // boot up stockfish. fetches the JS and WASM files from the
     // extension bundle, wraps them in a Blob Worker, and waits
-    // for 'uciok'. the retry loop is needed because the WASM
-    // init is async and stockfish might not be ready immediately.
+    // for 'uciok'. if the page refuses the direct worker, falls
+    // back to the offscreen engine automatically (see above).
     function initEngine() {
         if (T.stockfishWorker) return;
         try {
+            if (!engineTransport) {
+                engineTransport = {
+                    mode: 'direct',
+                    worker: null,
+                    postMessage(data, transfer) {
+                        try {
+                            if (this.mode === 'direct') {
+                                if (this.worker) this.worker.postMessage(data, transfer);
+                            } else {
+                                const p = chrome.runtime.sendMessage({ type: 'TITAN_ENGINE_UCI', data: String(data) });
+                                if (p && p.catch) p.catch(() => {});
+                            }
+                        } catch (e) { console.error('[TitanChess] engine send failed', e); }
+                    }
+                };
+            }
+            T.stockfishWorker = engineTransport;
+
             const wasmUrl = chrome.runtime.getURL('engine/stockfish.wasm');
             const jsUrl = chrome.runtime.getURL('engine/stockfish.js');
 
@@ -213,85 +350,33 @@
                     }
                 `;
                 const blob = new Blob([workerCode], { type: 'application/javascript' });
-                T.stockfishWorker = new Worker(URL.createObjectURL(blob));
-
-                T.stockfishWorker.onmessage = (e) => {
-                    const line = e.data;
-                    if (typeof line !== 'string') return;
-
-                    if (line === 'uciok') {
-                        T.engineReady = true;
-                        // default: limit strength. setElo() will override this
-                        // to false for mode 3000 (unlimited full power).
-                        T.stockfishWorker.postMessage('setoption name UCI_LimitStrength value true');
-                        // allocate hash table for position caching (16MB default,
-                        // setElo() bumps to 32MB for mode 3000).
-                        T.stockfishWorker.postMessage('setoption name Hash value 16');
-                        setElo(T.currentElo);
-                        if (window.TitanWidget) window.TitanWidget.updateStatus(true);
-                    } else if (line.startsWith('info depth')) {
-                        handleInfoLine(line);
-                    } else if (line.startsWith('bestmove')) {
-                        if (ignoreNextBestmove > 0) {
-                            // this bestmove is from a 'stop' command — discard it
-                            ignoreNextBestmove--;
-                            return;
-                        }
-                        const match = line.match(/bestmove ([a-h][1-8][a-h][1-8])/);
-                        if (match) showMove(match[1]);
-                        // final eval push (the last info line may have been throttled)
-                        if (window.TitanWidget && window.TitanWidget.updateEvalDisplay) window.TitanWidget.updateEvalDisplay();
-                        if (window.TitanDraw && window.TitanDraw.updateEvalBar) window.TitanDraw.updateEvalBar();
-                        T.analyzing = false;
-                        clearAnalyzeWatchdog();
-                    }
+                let worker;
+                try {
+                    worker = new Worker(URL.createObjectURL(blob));
+                } catch (e) {
+                    // page CSP refused worker creation — offscreen path
+                    console.error('[TitanChess] direct Worker creation refused', e);
+                    fallbackToOffscreen('worker creation refused');
+                    return;
+                }
+                engineTransport.mode = 'direct';
+                engineTransport.worker = worker;
+                worker.onmessage = (e) => {
+                    if (typeof e.data === 'string') handleEngineLine(e.data);
                 };
-
-                T.stockfishWorker.onerror = (err) => {
-                    console.error('[TitanChess] engine error', err);
-                    T.analyzing = false;
-                    clearAnalyzeWatchdog();
-                    if (window.TitanWidget) window.TitanWidget.updateStatus(false);
-                    // attempt auto-restart after worker crash
-                    T.stockfishWorker = null;
-                    T.engineReady = false;
-                    console.warn('[TitanChess] attempting engine restart in 2s...');
-                    setTimeout(() => initEngine(), 2000);
-                };
+                worker.onerror = (err) => handleEngineError(err);
 
                 // send the WASM binary to the worker (transferable for speed)
-                T.stockfishWorker.postMessage({ type: 'WASM_BUFFER', buffer: wasmBuffer }, [wasmBuffer]);
+                worker.postMessage({ type: 'WASM_BUFFER', buffer: wasmBuffer }, [wasmBuffer]);
 
-                // stockfish needs a few 'uci' pokes before it responds.
-                // we retry every 500ms, up to 20 times (10 seconds).
-                let uciRetries = 0;
-                const uciInterval = setInterval(() => {
-                    if (T.engineReady) { clearInterval(uciInterval); return; }
-                    if (uciRetries > 20) {
-                        clearInterval(uciInterval);
-                        console.error('[TitanChess] engine failed to respond after 20 retries');
-                        if (window.TitanWidget) {
-                            window.TitanWidget.updateStatus(false);
-                            window.TitanWidget.showStatusNotification('ENGINE: FAILED TO START');
-                        }
-                        return;
-                    }
-                    T.stockfishWorker.postMessage('uci');
-                    uciRetries++;
-                }, 500);
+                startUciRetry(() => fallbackToOffscreen('no uciok from direct worker'));
             }).catch(err => {
                 console.error('[TitanChess] failed to fetch engine files', err);
-                if (window.TitanWidget) {
-                    window.TitanWidget.updateStatus(false);
-                    window.TitanWidget.showStatusNotification('ENGINE: LOAD FAILED');
-                }
+                fallbackToOffscreen('engine file load failed');
             });
         } catch (err) {
             console.error('[TitanChess] engine init failed', err);
-            if (window.TitanWidget) {
-                window.TitanWidget.updateStatus(false);
-                window.TitanWidget.showStatusNotification('ENGINE: INIT ERROR');
-            }
+            fallbackToOffscreen('init error');
         }
     }
 
@@ -426,9 +511,18 @@
         // use movetime as a cap if configured — stockfish searches
         // up to the depth limit but stops early if time runs out.
         // this gives best-of-both: deep search when fast, time cap when slow.
-        const goCmd = cfg.movetime
-            ? `go depth ${cfg.depth} movetime ${cfg.movetime}`
-            : `go depth ${cfg.depth}`;
+        // Maia mode: shallow, human-depth search — the candidate
+        // re-ranking in buildMoveList() does the humanizing.
+        let goCmd;
+        if (T.maiaMode) {
+            const eloNum = parseInt(T.currentElo, 10) || 1500;
+            const maiaDepth = eloNum >= 2500 ? 11 : eloNum >= 1900 ? 9 : eloNum >= 1400 ? 8 : 7;
+            goCmd = `go depth ${maiaDepth}`;
+        } else if (cfg.movetime) {
+            goCmd = `go depth ${cfg.depth} movetime ${cfg.movetime}`;
+        } else {
+            goCmd = `go depth ${cfg.depth}`;
+        }
         T.stockfishWorker.postMessage(goCmd);
     }
 
@@ -452,25 +546,164 @@
         return Math.max(-900, Math.min(900, v));
     }
 
-    // destination badge for the top move, chess.com-style tiers by
-    // how good the position is for the player after the move:
-    //   !! brilliant (teal)  ! great (blue)  ★ best (gold)  • neutral
-    // this is an eval-based heuristic, not a full classification.
-    function buildDestBadge() {
+    // material values for sacrifice detection
+    const PIECE_VALUES = { P: 1, N: 3, B: 3, R: 5, Q: 9, K: 100 };
+
+    // pieces of the attacking side that pseudo-legally attack a
+    // square (pos array, a8 first). sliders stop at the first
+    // piece along each ray. defenders are ignored — this whole
+    // check is a heuristic, not a full SEE.
+    function attackersOf(destIdx, attackerIsWhite) {
+        const pos = T.lastPos;
+        const df = destIdx % 8, dr = (destIdx / 8) | 0; // dr = row from top
+        const at = (f, r) => (f < 0 || f > 7 || r < 0 || r > 7) ? null : pos[r * 8 + f];
+        const isAtk = pc => !!pc && (attackerIsWhite ? pc === pc.toUpperCase() : pc === pc.toLowerCase());
+        const vals = [];
+        const pushIf = (pc, types) => { if (isAtk(pc) && types.includes(pc.toUpperCase())) vals.push(PIECE_VALUES[pc.toUpperCase()]); };
+
+        // pawns: white attackers sit one rank below the target
+        // (rowFromTop + 1), black attackers one rank above (- 1)
+        const pawnRow = attackerIsWhite ? dr + 1 : dr - 1;
+        [-1, 1].forEach(fOff => pushIf(at(df + fOff, pawnRow), 'P'));
+        // knights + king
+        [[1, 2], [2, 1], [2, -1], [1, -2], [-1, -2], [-2, -1], [-2, 1], [-1, 2]].forEach(([a, b]) => pushIf(at(df + a, dr + b), 'N'));
+        [-1, 0, 1].forEach(a => [-1, 0, 1].forEach(b => { if (a || b) pushIf(at(df + a, dr + b), 'K'); }));
+        // sliders
+        const ray = (a, b, types) => {
+            let f = df + a, r = dr + b;
+            while (f >= 0 && f < 8 && r >= 0 && r < 8) {
+                const pc = at(f, r);
+                if (pc) { pushIf(pc, types); return; }
+                f += a; r += b;
+            }
+        };
+        ray(1, 1, 'BQ'); ray(1, -1, 'BQ'); ray(-1, 1, 'BQ'); ray(-1, -1, 'BQ');
+        ray(1, 0, 'RQ'); ray(-1, 0, 'RQ'); ray(0, 1, 'RQ'); ray(0, -1, 'RQ');
+        return vals;
+    }
+
+    // material given up by a move: a sacrifice only counts when
+    // the moved piece lands en prise to a cheaper attacker —
+    // a pawn push or a safe capture gives nothing up. returns
+    // movedValue - capturedValue when en prise, else 0.
+    function sacrificeOfMove(move) {
+        if (!T.lastPos || !move || move.length < 4) return 0;
+        const idxOf = sq => (7 - (parseInt(sq[1]) - 1)) * 8 + 'abcdefgh'.indexOf(sq[0]);
+        const moving = T.lastPos[idxOf(move.substring(0, 2))];
+        if (!moving) return 0;
+        const movedIsWhite = moving === moving.toUpperCase();
+        const movedVal = PIECE_VALUES[moving.toUpperCase()] || 0;
+        if (!movedVal || movedVal >= 100) return 0;
+        const attackers = attackersOf(idxOf(move.substring(2, 4)), !movedIsWhite);
+        if (!attackers.length) return 0;
+        if (movedVal <= Math.min(...attackers)) return 0;
+        const captured = T.lastPos[idxOf(move.substring(2, 4))];
+        return movedVal - (captured ? (PIECE_VALUES[captured.toUpperCase()] || 0) : 0);
+    }
+
+    // eval gap between the best and second candidate (share-cp
+    // units). a big gap means this was the only good move.
+    function evalGapCp() {
+        const c = T.candidates;
+        if (!c || !c[0] || !c[1]) return 0;
+        return candidateShareCp(c[0]) - candidateShareCp(c[1]);
+    }
+
+    // destination badge for the top move. tiers are earned, not
+    // gifted for a big eval alone (the old logic labeled any
+    // mundane move in a winning position "brilliant", and any
+    // decent move "great"). thresholds are deliberately strict:
+    //   !! brilliant — a big real sacrifice (>=3 material) while
+    //      staying fine, or the ONLY good move (gap >= 5 pawns to
+    //      the runner-up) in a not-yet-crushing position
+    //   !  great — a mating move, a >=2 material sacrifice, or a
+    //      near-only move (gap >= 3.5 pawns) in a live position
+    //   ★  best — the engine's move keeping a clear edge
+    //   •  neutral — everything else (eval shown as-is)
+    // winning by a landslide downgrades gap-based tiers to best:
+    // when you're +4, almost any move is fine — nothing is earned.
+    // heuristic approximation of chess.com classes, not the real thing.
+    function buildDestBadge(move) {
+        const s = T.evalScore;
+        if (!s) return null;
+        const v = playerScoreOf(s.kind, s.value); // player POV: cp or mate-in
+        const isMateFor = s.kind === 'mate' && v > 0;
+        const text = s.kind === 'mate'
+            ? (v > 0 ? 'M' + Math.abs(v) : '-M' + Math.abs(v))
+            : ((v >= 0 ? '+' : '') + (v / 100).toFixed(1));
+        const sac = sacrificeOfMove(move);
+        const gap = evalGapCp();
+
+        if ((sac >= 3 && v >= -20 && v <= 350) || (gap >= 500 && v >= 50 && v <= 350)) return { icon: '!!', tier: 'brilliant', text };
+        if (isMateFor || (sac >= 2 && v >= -20) || (gap >= 350 && v >= 80 && v <= 350)) return { icon: '!', tier: 'great', text };
+        if (v >= 25 || isMateFor) return { icon: '★', tier: 'best', text };
+        return { icon: '•', tier: 'neutral', text };
+    }
+
+    // --- Maia-style human moves -------------------------------------
+    // The real Maia neural network predicts the move a human at a
+    // given rating would play. We approximate that natural feel
+    // with what is already here: candidates come from a shallow
+    // Stockfish search (see analyze()), then are re-ranked by
+    // human priors — captures, developing minors, castling and
+    // center pushes feel human; hanging a piece for nothing does
+    // not. The ELO slider doubles as the human's rating: at low
+    // ratings the priors dominate, at high ratings the engine's
+    // own ranking takes over.
+    function humanPrior(move) {
+        if (!T.lastPos || !move || move.length < 4) return 0;
+        const idxOf = sq => (7 - (parseInt(sq[1]) - 1)) * 8 + 'abcdefgh'.indexOf(sq[0]);
+        const fromIdx = idxOf(move.substring(0, 2));
+        const toIdx = idxOf(move.substring(2, 4));
+        const moving = T.lastPos[fromIdx];
+        if (!moving) return 0;
+        const name = moving.toUpperCase();
+        const movedVal = PIECE_VALUES[name] || 0;
+        const moverWhite = moving === name;
+        const captured = T.lastPos[toIdx];
+        let s = 0;
+        if (captured) s += 3 * (PIECE_VALUES[captured.toUpperCase()] || 0);
+        if (move.length > 4) s += 14; // promotion — humans always take it
+        if (name === 'N' || name === 'B') {
+            const backRow = moverWhite ? 7 : 0; // rowFromTop of rank 1 / 8
+            if (((fromIdx / 8) | 0) === backRow) s += 8; // developing a minor piece
+        }
+        if (name === 'K' && Math.abs((toIdx % 8) - (fromIdx % 8)) === 2) s += 11; // castling
+        if (name === 'P') {
+            const toFile = toIdx % 8;
+            if (toFile >= 2 && toFile <= 5) s += 4; // center pawn push
+            const startRow = moverWhite ? 6 : 1;
+            if (((fromIdx / 8) | 0) === startRow && Math.abs(toIdx - fromIdx) === 16) s += 3; // double push
+        }
+        // hanging the moved piece: a cheaper enemy attacker sits on
+        // the destination (same en-prise heuristic as sacrifices)
+        if (movedVal > 0 && movedVal < 100) {
+            const enemy = attackersOf(toIdx, !moverWhite);
+            if (enemy.length) {
+                const cheapest = Math.min(...enemy);
+                if (cheapest < movedVal) s -= Math.min(30, 8 + 5 * (movedVal - cheapest));
+            }
+        }
+        return s;
+    }
+
+    function humanMoveScore(cand) {
+        const elo = parseInt(T.currentElo, 10) || 1500;
+        const t = Math.max(0, Math.min(1, (elo - 1000) / 2000));
+        const engineW = 0.35 + 0.75 * t;
+        const priorW = 1.6 - 0.9 * t;
+        return engineW * candidateShareCp(cand) / 8 + priorW * humanPrior(cand.move);
+    }
+
+    // badge for human-mode arrows: honest eval, no !!/! theatre
+    function maiaBadge() {
         const s = T.evalScore;
         if (!s) return null;
         const v = playerScoreOf(s.kind, s.value);
-        if (s.kind === 'mate') {
-            return v > 0
-                ? { icon: '!!', tier: 'brilliant', text: 'M' + Math.abs(s.value) }
-                : { icon: '•', tier: 'neutral', text: '-M' + Math.abs(s.value) };
-        }
-        const pawns = v / 100;
-        const text = (pawns >= 0 ? '+' : '') + pawns.toFixed(1);
-        if (pawns >= 2) return { icon: '!!', tier: 'brilliant', text };
-        if (pawns >= 0.8) return { icon: '!', tier: 'great', text };
-        if (pawns >= 0.25) return { icon: '★', tier: 'best', text };
-        return { icon: '•', tier: 'neutral', text };
+        const text = s.kind === 'mate'
+            ? (v > 0 ? 'M' + Math.abs(v) : '-M' + Math.abs(v))
+            : ((v >= 0 ? '+' : '') + (v / 100).toFixed(1));
+        return v >= 0 ? { icon: '★', tier: 'best', text } : { icon: '•', tier: 'neutral', text };
     }
 
     // build the arrow list for a bestmove: top-3 candidates use the
@@ -478,6 +711,32 @@
     // single-move mode keeps the user's chosen arrow color.
     // percentages are softmax shares over their evals (temp 90cp).
     function buildMoveList(bestMove) {
+        if (T.maiaMode) {
+            const palette = ['#29b6f6', '#f7b500', '#e03131'];
+            let entries = [];
+            if (T.multiPvEnabled && T.candidates.length) {
+                entries = T.candidates
+                    .filter(c => c && c.move)
+                    .map(c => ({ move: c.move.substring(0, 4), score: humanMoveScore(c) }))
+                    .sort((a, b) => b.score - a.score)
+                    .slice(0, 3);
+            }
+            if (!entries.length) entries = [{ move: bestMove, score: 0 }];
+            const exps = entries.map(e => Math.exp(e.score / 14));
+            const sum = exps.reduce((a, b) => a + b, 0) || 1;
+            const list = entries.map((e, i) => {
+                const a = { move: e.move, color: palette[i] };
+                if (entries.length > 1) {
+                    const pct = Math.round(100 * exps[i] / sum);
+                    if (pct >= 2) a.pct = pct;
+                }
+                return a;
+            });
+            if (list.length === 1) delete list[0].color;
+            const badge = maiaBadge();
+            if (badge) list[0].destBadge = badge;
+            return list;
+        }
         const list = [{ move: bestMove, color: '#29b6f6' }];
         if (T.multiPvEnabled && T.candidates.length) {
             const byKey = {};
@@ -507,7 +766,7 @@
             }
         }
         if (list.length === 1) delete list[0].color;
-        const badge = buildDestBadge();
+        const badge = buildDestBadge(bestMove);
         if (badge) list[0].destBadge = badge;
         return list;
     }

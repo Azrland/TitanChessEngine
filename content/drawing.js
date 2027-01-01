@@ -30,6 +30,11 @@
     // container for our injected elements, lives inside the board
     let overlayContainer = null;
 
+    // signature of the last rendered arrow set — redraws with the
+    // same signature are skipped so arrows never blink/replay
+    // their draw-in animation on identical re-analysis results
+    let lastDrawSig = null;
+
     // eval bar elements (created lazily inside the overlay so they
     // track the board with zero pixel math)
     let evalBarEl = null;
@@ -68,12 +73,18 @@
     function ensureOverlay() {
         const board = B.findBoard();
         if (!board) return null;
-        if (overlayContainer && board.contains(overlayContainer)) return overlayContainer;
+        // lichess/chessground may hand us the <cg-board> element
+        // itself — chessground owns that element's children and
+        // re-renders them on every move, so host the overlay in its
+        // parent (.cg-board-wrap, the same box) instead of inside it.
+        let host = board;
+        if (board.tagName === 'CG-BOARD' && board.parentElement) host = board.parentElement;
+        if (overlayContainer && host.contains(overlayContainer)) return overlayContainer;
         overlayContainer = document.createElement('div');
         overlayContainer.className = 'titan-overlay';
         overlayContainer.style.cssText = 'position:absolute;top:0;left:0;width:100%;height:100%;pointer-events:none;z-index:100;';
-        board.style.position = board.style.position || 'relative';
-        board.appendChild(overlayContainer);
+        host.style.position = host.style.position || 'relative';
+        host.appendChild(overlayContainer);
         return overlayContainer;
     }
 
@@ -83,7 +94,8 @@
         if (!pos) return null;
         const el = document.createElement('div');
         el.className = 'titan-highlight';
-        el.style.cssText = `position:absolute;width:12.5%;height:12.5%;` +
+        el.style.cssText = `position:absolute;width:12.5%;height:12.5%;border-radius:14%;` +
+            `box-shadow:inset 0 0 0 2px rgba(255,255,255,0.22);` +
             `background:${color};opacity:${opacity};pointer-events:none;` +
             `transform:translate(${pos.xPct}%,${pos.yPct}%);`;
         return el;
@@ -108,10 +120,10 @@
         // (square = 100 units). marker uses absolute userSpaceOnUse
         // sizing so the head never balloons with stroke width.
         const STYLES = {
-            classic: { inset: 34, glowW: 13, glowO: 0.25, lineW: 8.5, mw: 34, mh: 26, refX: 27, hollow: false },
-            center:  { inset: 6,  glowW: 13, glowO: 0.25, lineW: 8.5, mw: 38, mh: 28, refX: 31, hollow: false },
-            spear:   { inset: 58, glowW: 10, glowO: 0.22, lineW: 7,   mw: 54, mh: 20, refX: 46, hollow: false },
-            rail:    { inset: 34, glowW: 16, glowO: 0.18, lineW: 4.5, mw: 34, mh: 26, refX: 27, hollow: true }
+            classic: { inset: 34, lineW: 8.5, mw: 34, mh: 26, refX: 27, hollow: false },
+            center:  { inset: 6,  lineW: 8.5, mw: 38, mh: 28, refX: 31, hollow: false },
+            spear:   { inset: 58, lineW: 7,   mw: 54, mh: 20, refX: 46, hollow: false },
+            rail:    { inset: 34, lineW: 6,   mw: 34, mh: 26, refX: 27, hollow: true }
         };
         const st = STYLES[T.arrowStyle] || STYLES.classic;
 
@@ -144,15 +156,14 @@
         defs.appendChild(marker);
         svg.appendChild(defs);
 
-        // glow line (wider, semi-transparent)
-        const glow = document.createElementNS('http://www.w3.org/2000/svg', 'line');
-        glow.setAttribute('x1', fx); glow.setAttribute('y1', fy);
-        glow.setAttribute('x2', ex); glow.setAttribute('y2', ey);
-        glow.setAttribute('stroke', color);
-        glow.setAttribute('stroke-width', String(st.glowW));
-        glow.setAttribute('stroke-opacity', String(st.glowO));
-        glow.setAttribute('stroke-linecap', 'round');
-        svg.appendChild(glow);
+        const drawnLen = Math.round(Math.hypot(ex - fx, ey - fy));
+
+        // ONE solid, full-strength line in the arrow's own color.
+        // (the old translucent glow underlay blended with the board
+        // squares, so the third arrow especially looked muddy and
+        // "mixed" instead of one clean color.) a same-color drop
+        // shadow gives the lift without diluting the hue.
+        svg.style.filter = `drop-shadow(0 0 4px ${color})`;
 
         // solid line
         const line = document.createElementNS('http://www.w3.org/2000/svg', 'line');
@@ -160,9 +171,11 @@
         line.setAttribute('x2', ex); line.setAttribute('y2', ey);
         line.setAttribute('stroke', color);
         line.setAttribute('stroke-width', String(st.lineW));
-        line.setAttribute('stroke-opacity', '0.92');
+        line.setAttribute('stroke-opacity', '1');
         line.setAttribute('stroke-linecap', 'round');
         line.setAttribute('marker-end', `url(#${markerId})`);
+        line.style.strokeDasharray = drawnLen;
+        line.style.setProperty('--titan-len', drawnLen);
         svg.appendChild(line);
 
         return svg;
@@ -216,11 +229,23 @@
             const container = ensureOverlay();
             if (!container) return;
 
+            // skip identical redraws (same moves/colors/badges/mode):
+            // re-analysis of the same position must not blink the arrows
+            const sig = JSON.stringify([
+                (T.arrows || []).map(a => [a.move, a.color || '', a.pct || '', a.destBadge ? a.destBadge.icon + a.destBadge.tier + a.destBadge.text : '']),
+                T.arrowMode, T.arrowColor, T.arrowStyle, B.getPlayerColor()
+            ]);
+            if (sig === lastDrawSig && container.querySelector('.titan-arrow, .titan-highlight')) {
+                T.forceRedraw = false;
+                updateEvalBar();
+                return;
+            }
+
             // clear previous arrows/highlights only — the eval bar
             // lives in the same container and must survive redraws
             container.querySelectorAll('.titan-arrow, .titan-highlight, .titan-move-badge, .titan-eval-badge').forEach(el => el.remove());
 
-            if (!T.arrows.length) { updateEvalBar(); return; }
+            if (!T.arrows.length) { lastDrawSig = sig; updateEvalBar(); return; }
 
             const orientation = B.getPlayerColor() === 'w' ? 'white' : 'black';
             const color = T.arrowColor || '#00f2ff';
@@ -248,6 +273,7 @@
                 const destBadge = createDestBadge(a, orientation);
                 if (destBadge) container.appendChild(destBadge);
             });
+            lastDrawSig = sig;
             updateEvalBar();
         } catch (err) {
             console.error('[TitanChess] draw error', err);
@@ -256,6 +282,7 @@
 
     function clearArrows() {
         T.arrows = [];
+        lastDrawSig = null;
         if (overlayContainer) {
             overlayContainer.querySelectorAll('.titan-arrow, .titan-highlight, .titan-move-badge, .titan-eval-badge').forEach(el => el.remove());
         }

@@ -106,6 +106,36 @@
         updateMoveDisplay();
     }
 
+    // reflect T.maiaMode on the Maia toggle and the engine card
+    function syncMaiaUi(enabled) {
+        const widget = document.getElementById('titan-widget');
+        if (!widget) return;
+        const btn = widget.querySelector('#maia-toggle');
+        if (btn) btn.classList.toggle('active', enabled);
+        const st = widget.querySelector('#maia-toggle-state');
+        if (st) st.textContent = enabled ? 'ON' : 'OFF';
+        const title = widget.querySelector('.engine-local-title');
+        if (title) title.textContent = enabled ? 'MAIA HUMAN' : 'STOCKFISH';
+        const sub = widget.querySelector('.engine-local-sub');
+        if (sub) sub.textContent = enabled ? 'HUMAN-LIKE MOVES' : 'LOCAL · WASM ENGINE';
+        const pill = widget.querySelector('#engine-active-pill');
+        if (pill && pill.textContent !== 'ENGINE OFFLINE') {
+            pill.textContent = enabled ? 'MAIA ACTIVE' : 'STOCKFISH ACTIVE';
+        }
+    }
+
+    // single entry point for the Maia human-moves mode: shallow
+    // search + human-prior re-ranking (see engine.js humanPrior)
+    function setMaiaEnabled(enabled) {
+        T.maiaMode = enabled;
+        chrome.storage.local.set({ maiaMode: enabled });
+        syncMaiaUi(enabled);
+        T.candidates = [];
+        T.currentFen = ''; // force re-analysis in the new mode
+        updateMoveDisplay();
+        showStatusNotification(enabled ? 'MAIA: HUMAN MOVES ON' : 'MAIA: OFF');
+    }
+
     // single entry point for toggling the eval bar: state, storage,
     // board bar, widget bar, and info tab all follow from here.
     function setEvalEnabled(enabled) {
@@ -220,11 +250,11 @@
     // structure is identical to the old innerHTML template — same ids,
     // classes, and data attributes, so CSS and event wiring are unchanged.
     function buildWidgetDom() {
-        const TABS = [['engine', 'ENGINE', '⚙️'], ['info', 'INFO', 'ℹ️'], ['style', 'STYLE', '🎨'], ['arrow', 'ARROW', '➜'], ['eval', 'EVAL', '📊']];
+        const TABS = [['engine', 'ENGINE', '♞'], ['info', 'INFO', 'ⓘ'], ['style', 'STYLE', '✎'], ['arrow', 'ARROW', '➜'], ['eval', 'EVAL', '⚖']];
         const TOOLS = [
-            ['highlight', '🔆', 'Highlight Mode', false], ['arrow', '➜', 'Arrow Mode', true],
-            ['color', '🎨', 'Arrow Color', false], ['eval', '📊', 'Eval Bar', true],
-            ['theme', '🌈', 'Themes', false], ['settings', '⚙️', 'Settings', false]
+            ['highlight', '◎', 'Highlight Mode', false], ['arrow', '➜', 'Arrow Mode', true],
+            ['color', '◐', 'Arrow Color', false], ['eval', '⚖', 'Eval Bar', true],
+            ['theme', '◑', 'Themes', false], ['settings', '⚙', 'Settings', false]
         ];
 
         const ENGINE_PRESETS = [
@@ -272,6 +302,11 @@
                 h('div', { cls: 'elo-advanced' }, [
                     h('button', { cls: 'advanced-btn', id: 'advanced-btn', text: 'ADVANCED' })
                 ])
+            ]),
+            h('button', { cls: 'maia-toggle', id: 'maia-toggle', attrs: { type: 'button', title: 'Suggest the natural human move (shallow search + human priors) instead of the alien engine best' } }, [
+                h('span', { cls: 'maia-toggle-icon', text: '♞' }),
+                h('span', { cls: 'maia-toggle-label', text: 'MAIA · HUMAN MOVES' }),
+                h('span', { cls: 'maia-toggle-state', id: 'maia-toggle-state', text: 'OFF' })
             ]),
             h('div', { cls: 'widget-actions' }, [
                 h('div', { cls: 'action-btn hide', id: 'hide-btn', text: 'HIDE' }),
@@ -387,7 +422,7 @@
                     card('eval-toggle-icon', '➜', 'eval-toggle-title', 'SINGLE', 'eval-toggle-desc', ['Best move only'], 'eval-toggle-card multi-toggle-card', { 'data-multi': 'false' }),
                     card('eval-toggle-icon', '🎯', 'eval-toggle-title', 'TOP 3', 'eval-toggle-desc', ['3 moves + %'], 'eval-toggle-card multi-toggle-card active', { 'data-multi': 'true' })
                 ]),
-                h('div', { cls: 'style-note', text: 'Percentages and !! / ! / ★ badges are eval-based estimates from Stockfish scores.' })
+                h('div', { cls: 'style-note', text: '!! needs a sacrifice or the only good move; badges use Stockfish eval — a heuristic, not chess.com classification.' })
             ]),
             h('div', { cls: 'arrow-section' }, [
                 h('div', { cls: 'section-label', text: 'ARROW STYLE' }),
@@ -637,6 +672,10 @@
             showStatusNotification(this.classList.contains('active') ? 'AUTO: ON' : 'AUTO: OFF');
         });
 
+        // Maia human-moves toggle
+        const maiaBtn = widget.querySelector('#maia-toggle');
+        if (maiaBtn) maiaBtn.addEventListener('click', () => setMaiaEnabled(!T.maiaMode));
+
         // mode switching: account / combat / threat
         // these are mutually exclusive — clicking one deactivates the others.
         // combat mode uses COMBAT_CONFIG (higher depth/skill).
@@ -678,28 +717,48 @@
             chrome.storage.local.set({ queueMode: T.queueMode });
         });
 
-        // tab switching (text tabs at top).
-        // we toggle both classList AND style.display because
-        // chess.com's CSS can override one layer but not both.
-        widget.querySelectorAll('.widget-tab').forEach(tab => {
-            tab.addEventListener('click', function () {
-                const tabName = this.dataset.tab;
-                widget.querySelectorAll('.widget-tab').forEach(t => t.classList.remove('active'));
-                this.classList.add('active');
-                widget.querySelectorAll('.widget-icon').forEach(i => { i.classList.remove('active'); if (i.dataset.icon === tabName) i.classList.add('active'); });
-                widget.querySelectorAll('.tab-content').forEach(c => { c.classList.remove('active'); c.style.display = 'none'; if (c.dataset.content === tabName) { c.classList.add('active'); c.style.display = 'block'; } });
+        // tab switching with an animated container height so the
+        // panel glides between tabs instead of snapping (panels have
+        // very different heights). we toggle both classList AND
+        // style.display because host CSS can override one but not both.
+        function switchTab(tabName) {
+            const container = widget.querySelector('.tab-content-container');
+            const fromH = container ? container.offsetHeight : 0;
+
+            widget.querySelectorAll('.widget-tab').forEach(tb => tb.classList.toggle('active', tb.dataset.tab === tabName));
+            widget.querySelectorAll('.widget-icon').forEach(i => i.classList.toggle('active', i.dataset.icon === tabName));
+            widget.querySelectorAll('.tab-content').forEach(c => {
+                const on = c.dataset.content === tabName;
+                c.classList.toggle('active', on);
+                c.style.display = on ? 'block' : 'none';
             });
+
+            if (container && fromH > 0) {
+                const panel = widget.querySelector(`.tab-content[data-content="${tabName}"]`);
+                const toH = panel ? panel.offsetHeight : fromH;
+                if (Math.abs(toH - fromH) > 2) {
+                    container.style.height = fromH + 'px';
+                    container.style.overflow = 'hidden';
+                    requestAnimationFrame(() => {
+                        container.style.transition = 'height 0.32s cubic-bezier(0.22, 1, 0.36, 1)';
+                        container.style.height = toH + 'px';
+                    });
+                    setTimeout(() => {
+                        container.style.height = '';
+                        container.style.transition = '';
+                        container.style.overflow = '';
+                    }, 360);
+                }
+            }
+        }
+
+        widget.querySelectorAll('.widget-tab').forEach(tab => {
+            tab.addEventListener('click', function () { switchTab(this.dataset.tab); });
         });
 
-        // icon switching (emoji row below tabs) — same logic as tabs
+        // icon switching — delegates to switchTab
         widget.querySelectorAll('.widget-icon[data-icon]').forEach(icon => {
-            icon.addEventListener('click', function () {
-                const iconName = this.dataset.icon;
-                widget.querySelectorAll('.widget-icon').forEach(i => i.classList.remove('active'));
-                this.classList.add('active');
-                widget.querySelectorAll('.widget-tab').forEach(t => { t.classList.remove('active'); if (t.dataset.tab === iconName) t.classList.add('active'); });
-                widget.querySelectorAll('.tab-content').forEach(c => { c.classList.remove('active'); c.style.display = 'none'; if (c.dataset.content === iconName) { c.classList.add('active'); c.style.display = 'block'; } });
-            });
+            icon.addEventListener('click', function () { switchTab(this.dataset.icon); });
         });
 
         // bottom toolbar: quick actions without switching tabs.
@@ -891,7 +950,7 @@
     // runs once after widget creation. if you add a new
     // persisted setting, load it here and apply it to the UI.
     function loadWidgetSettings() {
-        chrome.storage.local.get(['elo', 'arrowMode', 'arrowColor', 'theme', 'engineMode', 'queueMode', 'playStyle', 'evalBarEnabled', 'multiPvEnabled', 'arrowStyle'], (result) => {
+        chrome.storage.local.get(['elo', 'arrowMode', 'arrowColor', 'theme', 'engineMode', 'queueMode', 'playStyle', 'evalBarEnabled', 'multiPvEnabled', 'arrowStyle', 'maiaMode'], (result) => {
             const widget = document.getElementById('titan-widget');
             if (!widget) return;
 
@@ -956,6 +1015,10 @@
             T.multiPvEnabled = result.multiPvEnabled !== false;
             syncMultiPvUi(T.multiPvEnabled);
 
+            // restore Maia human-moves mode (default: off)
+            T.maiaMode = !!result.maiaMode;
+            syncMaiaUi(T.maiaMode);
+
             // restore eval bar (default: on — it's unlocked for everyone)
             T.evalBarEnabled = result.evalBarEnabled !== false;
             syncEvalUi(T.evalBarEnabled);
@@ -997,7 +1060,7 @@
         if (headPill) headPill.classList.toggle('offline', !connected);
         const pill = widget.querySelector('#engine-active-pill');
         if (pill) {
-            pill.textContent = connected ? 'STOCKFISH ACTIVE' : 'ENGINE OFFLINE';
+            pill.textContent = connected ? (T.maiaMode ? 'MAIA ACTIVE' : 'STOCKFISH ACTIVE') : 'ENGINE OFFLINE';
             pill.classList.toggle('offline', !connected);
         }
         const statusLine = widget.querySelector('#engine-status-line');
@@ -1147,6 +1210,7 @@
     // public API — other modules call these to update the widget
     window.TitanWidget = {
         createFloatingWidget, updateStatus, showStatusNotification,
-        updateInfoDisplay, updateQueueDisplay, updateEvalDisplay, syncEvalUi, updateMoveDisplay
+        updateInfoDisplay, updateQueueDisplay, updateEvalDisplay, syncEvalUi, updateMoveDisplay,
+        syncMaiaUi, setMaiaEnabled
     };
 })();

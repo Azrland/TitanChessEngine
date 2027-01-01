@@ -75,12 +75,17 @@
             const fen = B.getFen(), rect = B.getBoardRect();
             if (!fen || !rect) return;
 
+            // analysis-like pages (lichess /analysis etc.): no
+            // "my turn" concept — always analyze the side to move,
+            // even when the board is flipped to the other color.
+            const analysisCtx = B.isAnalysisContext ? B.isAnalysisContext() : false;
+
             const isStart = fen.includes('rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR');
             const wasNotStart = T.previousFen && !T.previousFen.includes('rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR');
 
             // new game: starting position appeared after a non-starting position.
             // reset everything and re-attach to the (possibly new) board element.
-            if (isStart && wasNotStart) {
+            if (!analysisCtx && isStart && wasNotStart) {
                 if (T.boardObserver) { T.boardObserver.disconnect(); T.boardObserver = null; }
                 T.boardElement = T.boardCache = T.playerColor = T.myTurnColor = null;
                 T.moveQueue = [];
@@ -102,7 +107,7 @@
 
             const turn = fen.split(' ')[1] || 'w';
             T.myTurnColor = B.getPlayerColor();
-            const isMyTurn = (turn === T.myTurnColor);
+            const isMyTurn = analysisCtx || (turn === T.myTurnColor);
 
             // position changed — new move was made
             if (fen !== T.currentFen) {
@@ -189,7 +194,7 @@
     // === BOOT ===
     // load saved settings first, then start the engine.
     // engine init is async (fetches WASM, creates blob worker).
-    chrome.storage.local.get(['arrowColor', 'elo', 'arrowMode', 'playStyle', 'evalBarEnabled', 'multiPvEnabled', 'arrowStyle'], (r) => {
+    chrome.storage.local.get(['arrowColor', 'elo', 'arrowMode', 'playStyle', 'evalBarEnabled', 'multiPvEnabled', 'arrowStyle', 'maiaMode'], (r) => {
         if (r.arrowColor) T.arrowColor = r.arrowColor;
         if (r.arrowMode) T.arrowMode = r.arrowMode;
         if (r.elo) T.currentElo = r.elo;
@@ -197,6 +202,7 @@
         if (r.multiPvEnabled !== undefined) T.multiPvEnabled = !!r.multiPvEnabled;
         if (r.arrowStyle && ['classic', 'center', 'spear', 'rail'].includes(r.arrowStyle)) T.arrowStyle = r.arrowStyle;
         if (r.playStyle && Eng.PLAY_STYLES && Eng.PLAY_STYLES[r.playStyle]) T.playStyle = r.playStyle;
+        if (r.maiaMode !== undefined) T.maiaMode = !!r.maiaMode;
         Eng.initEngine();
     });
 
